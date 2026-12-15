@@ -247,7 +247,7 @@ int closestUCl(struct map M, struct sample S)
 		distance = 0.0;
 		for (int j = 0; j < M.uCl[i].featureNumber; j++)
 		{
-			distance = manhattan(M.uCl[i].center[j], S.features[j]);
+			distance += manhattan(M.uCl[i].center[j], S.features[j]);
 		}
 
 		if (minDistance < 0 || minDistance > distance) //minDistance<0 means that we are in the first reachable uCLuster, so we initialize minDist

@@ -88,7 +88,7 @@ void training(float trainingSet[][OUTERFEATURENUMBER], int trainingSize, struct 
 	{
 		if (i < WINDOWSIZE)
 		{
-			for (int feat = 0; feat < INNERFEATURENUMBER; feat++)
+			for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
 			{
 				windowSetDyD2[i][feat] = trainingSet[i][feat];
 			}
@@ -131,11 +131,11 @@ void training(float trainingSet[][OUTERFEATURENUMBER], int trainingSize, struct 
 	{
 		if (i < WINDOWSIZE)
 		{
-			for (int feat = 0; feat < INNERFEATURENUMBER; feat++)
+			for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
 			{
 				windowSetDyD2[i][feat] = trainingSet[i][feat];
 			}
-			
+
 		}
 		else
 		{
@@ -367,7 +367,7 @@ void mapUpdate(struct sample S, struct map* map, float date, float ageThreshold,
 		{
 			//printf("\nuCluster %i replaced because not dense enough\n" , i);
 			initUCluster(&(map->uCl[i]), S, map->uCl[0].size);
-			setUClusterDensity(&(map->uCl[i]), 98+1, S.date);
+			setUClusterDensity(&(map->uCl[i]), REPLACEDUCLDATANUMBER, S.date);
 			//replaceUCluster(map, uCl, i);
 
 		}
@@ -377,7 +377,7 @@ void mapUpdate(struct sample S, struct map* map, float date, float ageThreshold,
 		{
 			//printf("\nuCluster %i replaced because of christoffel score\n", i);
 			initUCluster(&(map->uCl[i]), S, map->uCl[0].size);
-			setUClusterDensity(&uCl, dataNumberMin+1, S.date);
+			setUClusterDensity(&(map->uCl[i]), dataNumberMin+1, S.date);
 			//replaceUCluster(map, uCl, i);
 		}
 	}
@@ -410,7 +410,7 @@ int resultSave(char postMapPath[], char logFolderPath[], int faultIter, float da
 	logFile = fopen(logPath, "a");
 	if (logFile == NULL)
 	{
-		printf("ERROR addData: error opening file %s\n", logFile);
+		printf("ERROR resultSave: error opening file %s\n", logPath);
 		return 1;
 	}
 	fprintf(logFile, "Log of Dyd2\n");
@@ -423,7 +423,7 @@ int resultSave(char postMapPath[], char logFolderPath[], int faultIter, float da
 	fprintf(logFile, "feature number: %i\n", INNERFEATURENUMBER);
 	fprintf(logFile, "age threshold raw uCl: %i\n", OUTERDENSITYTHRESHOLD);
 	fprintf(logFile, "age threshold precise uCl: %i\n", INNERDENSITYTHRESHOLD);
-	fprintf(logFile, "score threshold: %f\n", SCORETHRESHOLD);
+	fprintf(logFile, "score threshold: %f\n", (float)SCORETHRESHOLD);
 	fprintf(logFile, "age penalty: %f\n", AGEPENALTY);
 	fprintf(logFile, "Iteration,Time(s),Value,Scaled_value,Code_Outer,Code_Inner,Reset_State\n");
 	for (int i = 0; i < dataSize; i++)
@@ -447,6 +447,11 @@ int resultSave(char postMapPath[], char logFolderPath[], int faultIter, float da
 	
 
 	faultLogFile = fopen(faultLogPath, "a");
+	if (faultLogFile == NULL)
+	{
+		printf("ERROR resultSave: error opening file %s\n", faultLogPath);
+		return 1;
+	}
 	for (int i = 0; i < faultIter; i++)
 	{
 		faultID = faultLogSave[i][0];
@@ -613,6 +618,10 @@ int onlinePhase(char testPath[], char postMapSavePath[], char logPath[])
 
 	t1DyD2 = clock();
 
+	//Clear the logs of any previous run (cross-validation calls onlinePhase several times)
+	memset(logSave, 0, sizeof(logSave));
+	memset(faultLogSave, 0, sizeof(faultLogSave));
+
 	//OPTION1: Test data pre-recorded in a file
 	testSize = readData(setFromFile, testPath, ROWNUMBER, SKIPPINGLINE);
 	for (int i = 0; i < testSize; i++)
@@ -767,13 +776,19 @@ int onlinePhase(char testPath[], char postMapSavePath[], char logPath[])
 
 			//Update of inner map at each non fault (ALWAYS UPDATE MODE)
 			//!!! Have to add the case when a fault occured during the time window !!!
-			if (logSave[iteration][2] == 0 && codeInner == 0)
+			//Note: this used to test logSave[iteration][2] == 0, which is read before this iteration writes it and was therefore always 0 on a fresh run.
+			if (codeInner == 0)
 			{
 				for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
 				{
 					lastPoint[feat] = windowSetDyD2[0][feat];
 				}
-				featureExtractionScaled(windowSetDyD2, &Sw, testDate[iteration - WINDOWSIZE], innerMapDyD2.trainMinMax);
+				//For now, the feature extraction is only done for one outer features
+				for (int p = 0; p < WINDOWSIZE; p++)
+				{
+					tempWindow[p] = windowSetDyD2[p][0];
+				}
+				featureExtractionScaled(tempWindow, &Sw, testDate[iteration - WINDOWSIZE], innerMapDyD2.trainMinMax);
 				mapUpdate(Sw, &innerMapDyD2, testDate[iteration - WINDOWSIZE], AGELIMIT, AGEPENALTY, INNERDENSITYTHRESHOLD, SCORETHRESHOLD, INNERCHRISTOFFELPATH);
 
 			}
@@ -792,7 +807,11 @@ int onlinePhase(char testPath[], char postMapSavePath[], char logPath[])
 				scale(lastPointScaled, outerMapDyD2.trainMinMax[0], outerMapDyD2.trainMinMax[1], OUTERFEATURENUMBER);
 				initSample(&Sp, OUTERFEATURENUMBER, testDate[iteration - WINDOWSIZE], lastPointScaled);
 				mapUpdate(Sp, &outerMapDyD2, testDate[iteration - WINDOWSIZE], AGELIMIT, AGEPENALTY, OUTERDENSITYTHRESHOLD, SCORETHRESHOLD, OUTERCHRISTOFFELPATH);
-				featureExtractionScaled(windowSetDyD2, &Sw, testDate[iteration - WINDOWSIZE], innerMapDyD2.trainMinMax);
+				for (int p = 0; p < WINDOWSIZE; p++)
+				{
+					tempWindow[p] = windowSetDyD2[p][0];
+				}
+				featureExtractionScaled(tempWindow, &Sw, testDate[iteration - WINDOWSIZE], innerMapDyD2.trainMinMax);
 				mapUpdate(Sw, &innerMapDyD2, testDate[iteration - WINDOWSIZE], AGELIMIT, AGEPENALTY, INNERDENSITYTHRESHOLD, SCORETHRESHOLD, INNERCHRISTOFFELPATH);
 			}
 		}
@@ -876,25 +895,16 @@ void confusionMatrix(int results[4], float logData[][LOGROWDYD2], float testLabe
 		{
 			results[0]++;
 
-			//Anomaly removal part
+			//Anomaly removal part: count the remaining consecutive fault labels of this anomaly as TP
 			if (doAnomalyRemoval)
 			{
-				
-				while (isFaultLabel && i < size) //While the real class is an anomaly
+				while (i + 1 < size && testLabels[i + 1][trueLabelRow] == faultValue)
 				{
 					i++;
-					if (testLabels[i][trueLabelRow] == faultValue)
-					{
-						isFaultLabel = true;
-					}
-					else
-					{
-						isFaultLabel = false;
-					}
 					results[0]++;
 				}
 			}
-
+			continue; //This observation is fully counted, do not evaluate it again below
 		}
 		
 		

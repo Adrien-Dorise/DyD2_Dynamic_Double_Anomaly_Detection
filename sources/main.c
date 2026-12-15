@@ -29,7 +29,7 @@ void runDyD2()
 	printf("\nDyD2 Start testing on file: %s", TESTFILE);
 	testSize = onlinePhase(TESTFILE, POSTMAPPATH, LOGPATH);
 
-	if (strcmp(LABELTESTFILE, "NONE") != -1)
+	if (strcmp(LABELTESTFILE, "NONE") != 0)
 	{
 		
 		getLabels(LABELTESTFILE, testLabelsDyD2, LABELNUMBERDYD2, LABELSKIPPINGLINE);
@@ -43,7 +43,7 @@ void runDyD2()
 }
 
 
-void main()
+int main(void)
 {
 	if (DOCROSSVALIDATION)
 	{
@@ -77,5 +77,6 @@ void main()
 	{
 		runDyD2();
 	}
+	return 0;
 }
 

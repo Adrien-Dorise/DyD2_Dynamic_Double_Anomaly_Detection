@@ -31,11 +31,11 @@ int createFile(char fileName[], bool autoOverwrite)
 	if (!autoOverwrite) //We do not check if file already exist if autoOverwritte parameter is true
 	{
 		pFile = fopen(fileName, "r");
-		if (pFile == NULL)
+		if (pFile != NULL) //The file already exists
 		{
 			fclose(pFile);
 			printf("Warning in createFile: The file %s already exist\nDo you want to delete it and continue ? (y/n)\n", fileName);
-			scanf("%s", input);
+			scanf("%9s", input);
 			if (strcmp(input, "y") == 0 || strcmp(input, "Y") == 0) //Yes condition: delete overwrite last file
 			{
 				printf("\nOverwriting of file\n");
@@ -58,7 +58,7 @@ int createFile(char fileName[], bool autoOverwrite)
 	}
 	else
 	{
-		printf("\nWARNING in createFile: The file %s was NOT created. Check if the folder already exits\n");
+		printf("\nWARNING in createFile: The file %s was NOT created. Check if the folder already exits\n", fileName);
 		return 1;
 	}
 

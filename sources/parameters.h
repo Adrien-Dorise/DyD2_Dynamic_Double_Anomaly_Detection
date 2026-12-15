@@ -25,6 +25,7 @@ It is here that you can input your own data set to set DyD2
 #define INNERDENSITYTHRESHOLD 2 //Min number of sample before innerUcluster being replaced
 #define AGELIMIT 10000.0 //Time before ageing begin (be carefull, as the time is taken into consideration, not the index position)
 #define AGEPENALTY 0.975 //Penalty given to an old uCluster. It is computed as <density = AGEPENALTY * oldDensity>. Must be float
+#define REPLACEDUCLDATANUMBER 99 //Data number given to a uCluster re-created in place of a uCluster that fell below the density threshold during the online phase
 
 
 //UserParameters
