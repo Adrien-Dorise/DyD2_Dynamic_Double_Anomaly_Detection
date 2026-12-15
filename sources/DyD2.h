@@ -27,22 +27,37 @@ https://hal.laas.fr/hal-03609573v2
 
 
 
-float setFromFile[FILESIZEMAX][OUTERFEATURENUMBER + 1];
-float dataSetFromFile[FILESIZEMAX][OUTERFEATURENUMBER];
-float testDate[FILESIZEMAX];
-float outerSetDyD2[FILESIZEMAX][OUTERFEATURENUMBER];
-float innerSetDyD2[FILESIZEMAX][INNERFEATURENUMBER];
-float windowSetDyD2[WINDOWSIZE][OUTERFEATURENUMBER];
-float dataSave[FILESIZEMAX][OUTERFEATURENUMBER * 2]; // [raw data, scale raw data]
-float logSave[FILESIZEMAX][LOGROWDYD2]; // [iterationSave, timeSave, outerDetectionStatus, innerdetectionStatus, resetStatus]
-float faultLogSave[FILESIZEMAX][FAULTLOGROWDYD2]; // [faultIteration, faultTime, faultCodeValue]
-float testLabelsDyD2[FILESIZEMAX][LABELNUMBERDYD2];
-float execTimeDyD2;
-clock_t t1DyD2;
-clock_t t2DyD2;
-struct map outerMapDyD2, innerMapDyD2;
-struct uCluster ruptMapDyD2;
-struct sample Sp, Sw;
+/*
+* struct dyd2State
+* Everything DyD² needs to remember between two observations during the online phase.
+* This is the only memory the detector needs on the target: it never stores the data set.
+* Initialise it with dyd2Init(), then give it the observations one by one with dyd2Step().
+* Several detectors can run side by side, each with its own dyd2State.
+*/
+struct dyd2State {
+	struct map outerMap; //Outer detection map (scaled observation)
+	struct map innerMap; //Inner detection map (statistical features of the time window)
+	struct uCluster ruptCluster; //Rupture uCluster used for change point detection
+	float window[WINDOWSIZE][OUTERFEATURENUMBER]; //Sliding time window of raw observations
+	float dates[WINDOWSIZE + 1]; //Dates of the last WINDOWSIZE+1 observations. dates[0] is the date of the observation WINDOWSIZE steps ago
+	int codeOuterMemory[WINDOWSIZE]; //Outer detection codes of the last WINDOWSIZE observations
+	int codeInnerMemory[WINDOWSIZE]; //Inner detection codes of the last WINDOWSIZE observations
+	int codeOuter; //Current outer detection code (see struct dyd2Result)
+	int codeInner; //Current inner detection code (see struct dyd2Result)
+	bool interrupt; //True while DyD² is in standby after an anomaly, until a reset condition is met
+	int warmUpCount; //Number of observations received so far, up to WINDOWSIZE. Detection starts once the window is full
+};
+
+/*
+* struct dyd2Result
+* Outcome of dyd2Step() for one observation.
+*/
+struct dyd2Result {
+	int codeOuter; //0: no change point, 1: change point without outer anomaly, -1: outer anomaly (stays -1 while DyD² is in standby)
+	int codeInner; //0: no inner detection, 2: inner detection without anomaly, -2: inner anomaly (stays -2 while DyD² is in standby)
+	bool reset; //True if DyD² left standby at this observation
+	int newAnomaly; //-1 or -2 if an anomaly was detected at this observation, 0 otherwise
+};
 
 
 
@@ -168,6 +183,39 @@ void featureExtractionScaled(float window[], struct sample* Sw, float date, floa
 void mapUpdate(struct sample S, struct map* map, float date, float ageThreshold, float agePenalty, float dataNumberMin, float scoreThreshold, char christoffelObjectPath[]);
 
 /*
+* dyd2Init
+* Prepares a detector for the online phase, starting from trained outer and inner maps.
+* The maps are copied into the state, so the trained maps are left untouched.
+* All the other memory (window, rupture uCluster, detection codes, standby) is cleared.
+* Input:
+*	state: type = pointer to dyd2State, detector to initialise
+*	outerMap: type = pointer to map, trained outer map (from training() or loadMap())
+*	innerMap: type = pointer to map, trained inner map (from training() or loadMap())
+* Output: None
+*/
+void dyd2Init(struct dyd2State* state, const struct map* outerMap, const struct map* innerMap);
+
+/*
+* dyd2Step
+* Processes one new observation: this is the online phase of DyD² for a single sample.
+* The first WINDOWSIZE observations only fill the time window, and detection starts after that.
+* For each following observation:
+* First the change point detection is performed
+* Second the outer anomaly detection is performed
+* Third the observation is added to the time window
+* Fourth, feature extraction is performed on the time window
+* Fifth, the inner anomaly detection is performed
+* Lastly, the detection maps are updated, and the reset condition is checked if DyD² is in standby
+* Input:
+*	state: type = pointer to dyd2State, detector initialised with dyd2Init()
+*	date: type = float, date of the observation
+*	observation: type = float[OUTERFEATURENUMBER], raw (unscaled) observation
+*	label: type = float, true label of the observation. Only used by the label-based reset policies (versions 2 and 3), which are for experiments only
+* Output: type = dyd2Result, detection codes for this observation
+*/
+struct dyd2Result dyd2Step(struct dyd2State* state, float date, float observation[], float label);
+
+/*
 * resultSave
 * WARNING: it is only working for a single outer feature
 * Save the results of a detection phase in two .txt files. 
@@ -188,9 +236,11 @@ void mapUpdate(struct sample S, struct map* map, float date, float ageThreshold,
 *	dataSize: type = int, index size of the dataSave parameter
 *	logSave: type = float[INDEX][5], data used to create the log file
 *	faultLogSave: type = float[numberOfFaults][3], data used to create the fault log file
-* Output: None
+*	state: type = pointer to dyd2State, detector whose maps are saved after detection
+*	execTime: type = float, execution time of the detection phase in seconds
+* Output: type = int, 0 on success, 1 if a file cannot be opened
 */
-int resultSave(char postMapPath[], char logFolderPath[], int faultIter, float dataSave[][OUTERFEATURENUMBER*2], int dataSize, float logSave[][5], float faultLogSave[][3]);
+int resultSave(char postMapPath[], char logFolderPath[], int faultIter, float dataSave[][OUTERFEATURENUMBER*2], int dataSize, float logSave[][5], float faultLogSave[][3], const struct dyd2State* state, float execTime);
 
 /*
 * resetDyD2Version0
@@ -198,14 +248,10 @@ int resultSave(char postMapPath[], char logFolderPath[], int faultIter, float da
 * In this version, the reset is systematically performed when an anomaly is detected.
 * It can be used to test the false positive performance of DyD² with a data set that contains no faulty observations
 * Input:
-*	interrupt: type = pointer to bool, parameter used to know if DyD² is in standby
-*	code1: type = pointer to int, detection state of outer features
-* 	code2: type = pointer to int, detection state of inner features
-*	code1Memory: type = array of int, detection state of previous outer features
-*	code2Memory: type = array of int, detection state of previous inner features
+*	state: type = pointer to dyd2State, detector to reset
 * Output: Return True if DyD² has to be reset, false otherwise
 */
-bool resetDyD2Version0(bool* interrupt, int* code1, int* code2, int code1Memory[], int code2Memory[]);
+bool resetDyD2Version0(struct dyd2State* state);
 
 
 /*
@@ -214,53 +260,37 @@ bool resetDyD2Version0(bool* interrupt, int* code1, int* code2, int code1Memory[
 * DyD² is reset when the next observation is reachable by the outer map
 * It is used to reset automatically DyD² with the next normal point.
 * Input:
-*	interrupt: type = pointer to bool, parameter used to know if DyD² is in standby
-*	outerMap: type = map, initalised and trained outer map of DyD²
-*	lastPoint, type = array[OUTERFEATURE], most recent monitored observation.
-*	code1: type = pointer to int, detection state of outer features
-* 	code2: type = pointer to int, detection state of inner features
-*	code1Memory: type = array of int, detection state of previous outer features
-*	code2Memory: type = array of int, detection state of previous inner features
+*	state: type = pointer to dyd2State, detector to reset. Its outer map is used for the reachability check
+*	lastPoint, type = array[OUTERFEATURE], most recent monitored observation, scaled.
 * Output: Return True if DyD² has to be reset, false otherwise
 */
-bool resetDyD2Version1(bool* interrupt, struct map outerMap, float lastPoint[], int* code1, int* code2, int code1Memory[], int code2Memory[]);
+bool resetDyD2Version1(struct dyd2State* state, float lastPoint[]);
 
 /*
 * resetDyD2Version2
 * Reset strategy of DyD² when an anomaly is detected
-* Combination of version 1 and 3
+* DyD² is reset based on the true label of the observation. It is reset when the observation is normal
+* It is the most accurate way ot reset, but the labels are needed to use it.
 * Input:
-*	interrupt: type = pointer to bool, parameter used to know if DyD² is in standby
+*	state: type = pointer to dyd2State, detector to reset
 *	label: type = float, label of the last monitored observation
 *	faultValue: type = float, label used for the anomaly class
-*	outerMap: type = map, initalised and trained outer map of DyD²
-*	lastPoint, type = array[OUTERFEATURE], most recent monitored observation.
-*	code1: type = pointer to int, detection state of outer features
-* 	code2: type = pointer to int, detection state of inner features
-*	code1Memory: type = array of int, detection state of previous outer features
-*	code2Memory: type = array of int, detection state of previous inner features
 * Output: Return True if DyD² has to be reset, false otherwise
 */
-bool resetDyD2Version2(bool* interrupt, float label, float faultValue, int* code1, int* code2, int code1Memory[], int code2Memory[]);
+bool resetDyD2Version2(struct dyd2State* state, float label, float faultValue);
 
 /*
 * resetDyD2Version3
 * Reset strategy of DyD² when an anomaly is detected
-* DyD² is reset based on the true label of the observation. It is reset when the observation is normal
-* It is the most accurate way ot reset, but the labels are needed to use it.
+* Combination of version 1 and 2: DyD² is reset when the observation is normal and reachable by the outer map
 * Input:
-*	interrupt: type = pointer to bool, parameter used to know if DyD² is in standby
+*	state: type = pointer to dyd2State, detector to reset. Its outer map is used for the reachability check
+*	lastPoint, type = array[OUTERFEATURE], most recent monitored observation.
 *	label: type = float, label of the last monitored observation
 *	faultValue: type = float, label used for the anomaly class
-*	outerMap: type = map, initalised and trained outer map of DyD²
-*	lastPoint, type = array[OUTERFEATURE], most recent monitored observation.
-*	code1: type = pointer to int, detection state of outer features
-* 	code2: type = pointer to int, detection state of inner features
-*	code1Memory: type = array of int, detection state of previous outer features
-*	code2Memory: type = array of int, detection state of previous inner features
 * Output: Return True if DyD² has to be reset, false otherwise
 */
-bool resetDyD2Version3(bool* interrupt, struct map outerMap, float lastPoint[], float label, float faultValue, int* code1, int* code2, int code1Memory[], int code2Memory[]);
+bool resetDyD2Version3(struct dyd2State* state, float lastPoint[], float label, float faultValue);
 
 /*
 * offlinePhase
@@ -268,34 +298,31 @@ bool resetDyD2Version3(bool* interrupt, struct map outerMap, float lastPoint[], 
 * The whole training set is read from a .txt file
 * The training is performed to create both outer and inner maps by using the training() function.
 * The maps are saved in a .txt file
-* Note that global variables are used
 * Input:
 *	trainingPath: type = string, path of the file containing the training set
 *	mapSavePath: type = string, path to the folder to save the two maps
+*	outerMap: type = pointer to map, outer map to train
+*	innerMap: type = pointer to map, inner map to train
 * Output: None
 */
-void offlinePhase(char trainingPath[], char mapSavePath[]);
+void offlinePhase(char trainingPath[], char mapSavePath[], struct map* outerMap, struct map* innerMap);
 
 /*
 * onlinePhase
-* Perform the online phase of DyD².
-* First the data are acquired from the input file
-* Second the change point detection is performed
-* Third the outer anomaly detection is performed
-* Fourth the data are saved in a window. Note that during this process, the data are still acquired in the first phase. The algorithm does not stop
-* Fifth, feature extraciton is performed on the time window
-* Sixth, the inner anomaly detection is performed
-* Lastly, the detection maps are updated
-* 
-* Note that all this process is done online, so each new observation has to be treated as soon as possible -> There is no real waiting period, but memory variables are used to store information* 
+* Perform the online phase of DyD² on a whole test file.
+* The observations are read from the file and given one by one to dyd2Step().
+* The results of each observation are stored in the log buffers, then saved with resultSave().
 * Input:
+*	state: type = pointer to dyd2State, detector initialised with dyd2Init()
 *	testPath: type = string, path of the file containing the test set
+*	labels: type = float[INDEX][LABELNUMBERDYD2], labels of the test set, or NULL if not available. Only used by the label-based reset policies
 *	postMapSavePath: type = string, path to the folder to save the two maps after the detection phase
 *	logPath: type = string, path to the folder to save the log file after the detection phase
+*	execTime: type = pointer to float, receives the execution time of the detection phase in seconds
 * Output:
 	testSize: type = int, return the size of the test set
 */
-int onlinePhase(char testPath[], char postMapSavePath[], char logPath[]);
+int onlinePhase(struct dyd2State* state, char testPath[], float labels[][LABELNUMBERDYD2], char postMapSavePath[], char logPath[], float* execTime);
 
 /*
 * confusionMatrix
@@ -347,6 +374,20 @@ void printResults(int results[4], float time[], char trainSet[], char testSet[],
 * Output: None
 */
 void validation(char trainFolder[], int trainIteration, char testFolder[], int testIteration, bool doAnomalyRemoval);
+
+/*
+* singleRun
+* Perform DyD² on a single train and test set.
+* DyD² is trained on the train set, then the detection is performed on the test set.
+* If a label file is given, the confusion matrix is printed.
+*
+* Input:
+*	trainFile: type = string, path of the file containing the train set
+*	testFile: type = string, path of the file containing the test set
+*	labelFile: type = string, path of the label file of the test set, or "NONE" if not available
+* Output: None
+*/
+void singleRun(char trainFile[], char testFile[], char labelFile[]);
 
 
 #endif

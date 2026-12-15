@@ -3,10 +3,9 @@
 #
 #  -g    adds debugging information to the executable file
 #  -Wall turns on most, but not all, compiler warnings
-#  -fcommon is needed with GCC >= 10 because the headers define global variables
 
 # The C compiler is gcc
-CFLAGS  = -g -Wall -fcommon
+CFLAGS  = -g -Wall
 
 # File deletion command: make falls back to cmd.exe (no rm) when no sh is found, e.g. when run from PowerShell.
 # cmd's echo keeps the quotes, sh's echo removes them.

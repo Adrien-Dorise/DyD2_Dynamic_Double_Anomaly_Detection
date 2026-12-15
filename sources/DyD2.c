@@ -1,6 +1,16 @@
 #include "DyD2.h"
 
 
+//Buffers of the experiment harness (offlinePhase, onlinePhase, validation, singleRun).
+//They hold whole data sets and logs, so they are not needed by the detector itself (see dyd2State).
+static float setFromFile[FILESIZEMAX][OUTERFEATURENUMBER + 1]; //Data file content: [time, observation]
+static float trainingData[FILESIZEMAX][OUTERFEATURENUMBER]; //Observations of the training set
+static float dataSave[FILESIZEMAX][OUTERFEATURENUMBER * 2]; // [raw data, scale raw data]
+static float logSave[FILESIZEMAX][LOGROWDYD2]; // [iterationSave, timeSave, outerDetectionStatus, innerdetectionStatus, resetStatus]
+static float faultLogSave[FILESIZEMAX][FAULTLOGROWDYD2]; // [faultIteration, faultTime, faultCodeValue]
+static float testLabels[FILESIZEMAX][LABELNUMBERDYD2]; //Labels of the test set
+
+
 
 
 
@@ -19,22 +29,15 @@ void training(float trainingSet[][OUTERFEATURENUMBER], int trainingSize, struct 
 	int reachSize = 0;
 	int reachablesID[MAXUCLUSTERS] = { 0 };
 	float tempWindow[WINDOWSIZE] = { 0 };
+	float window[WINDOWSIZE][OUTERFEATURENUMBER] = { { 0 } }; //Sliding time window of raw observations
 
 
 	printf("\nDyD2 training phase start\n");
 
 
-	for (int i = 0; i < trainingSize; i++)
-	{
-		for (int j = 0; j < OUTERFEATURENUMBER; j++)
-		{
-			outerSetDyD2[i][j] = trainingSet[i][j];
-		}
-	}
+	//Min and max of the training set, used to scale each observation for the outer map
+	minMax2D(outerMinMax, trainingSet, trainingSize, OUTERFEATURENUMBER);
 
-	minMax2D(outerMinMax, outerSetDyD2, trainingSize, OUTERFEATURENUMBER);
-	scale2D(outerMinMax, outerSetDyD2, trainingSize, OUTERFEATURENUMBER);
-	
 
 	//Getting maps size
 	for (int i = 0; i < OUTERFEATURENUMBER; i++)
@@ -55,8 +58,9 @@ void training(float trainingSet[][OUTERFEATURENUMBER], int trainingSize, struct 
 		//Initialisaiton of Sp
 		for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
 		{
-			tempOuter[feat] = outerSetDyD2[i][feat];
+			tempOuter[feat] = trainingSet[i][feat];
 		}
+		scale(tempOuter, outerMinMax[0], outerMinMax[1], OUTERFEATURENUMBER);
 		initSample(&S, OUTERFEATURENUMBER, i, tempOuter);
 
 		//We have to see if the sample is inside existing uCluster
@@ -90,7 +94,7 @@ void training(float trainingSet[][OUTERFEATURENUMBER], int trainingSize, struct 
 		{
 			for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
 			{
-				windowSetDyD2[i][feat] = trainingSet[i][feat];
+				window[i][feat] = trainingSet[i][feat];
 			}
 
 		}
@@ -99,7 +103,7 @@ void training(float trainingSet[][OUTERFEATURENUMBER], int trainingSize, struct 
 			//For now, the feature extraction is only done for one outer features
 			for (int p = 0; p < WINDOWSIZE; p++)
 			{
-				tempWindow[p] = windowSetDyD2[p][0];
+				tempWindow[p] = window[p][0];
 			}
 			featureExtraction(tempWindow, &S, i);
 			for (int feat = 0; feat < INNERFEATURENUMBER; feat++)
@@ -120,7 +124,7 @@ void training(float trainingSet[][OUTERFEATURENUMBER], int trainingSize, struct 
 			{
 				tempOuter[feat] = trainingSet[i][feat];
 			}
-			shift2DOuter(windowSetDyD2, WINDOWSIZE, tempOuter);
+			shift2DOuter(window, WINDOWSIZE, tempOuter);
 		}
 	}
 	innerMap->trainMinMax[0] = innerMinMax[0];
@@ -133,7 +137,7 @@ void training(float trainingSet[][OUTERFEATURENUMBER], int trainingSize, struct 
 		{
 			for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
 			{
-				windowSetDyD2[i][feat] = trainingSet[i][feat];
+				window[i][feat] = trainingSet[i][feat];
 			}
 
 		}
@@ -142,7 +146,7 @@ void training(float trainingSet[][OUTERFEATURENUMBER], int trainingSize, struct 
 			//For now, the feature extraction is only done for one outer features
 			for (int p = 0; p < WINDOWSIZE; p++)
 			{
-				tempWindow[p] = windowSetDyD2[p][0];
+				tempWindow[p] = window[p][0];
 			}
 			featureExtractionScaled(tempWindow, &S, i,innerMinMax);
 
@@ -168,7 +172,7 @@ void training(float trainingSet[][OUTERFEATURENUMBER], int trainingSize, struct 
 			{
 				tempOuter[feat] = trainingSet[i][feat];
 			}
-			shift2DOuter(windowSetDyD2, WINDOWSIZE, tempOuter);
+			shift2DOuter(window, WINDOWSIZE, tempOuter);
 
 			
 		}
@@ -384,7 +388,7 @@ void mapUpdate(struct sample S, struct map* map, float date, float ageThreshold,
 	int a = 1;
 }
 
-int resultSave(char postMapPath[], char logFolderPath[], int faultIter, float dataSave[][OUTERFEATURENUMBER * 2], int dataSize, float logSave[][5], float faultLogSave[][3])
+int resultSave(char postMapPath[], char logFolderPath[], int faultIter, float dataSave[][OUTERFEATURENUMBER * 2], int dataSize, float logSave[][5], float faultLogSave[][3], const struct dyd2State* state, float execTime)
 {
 	char logPath[MAXPATHLENGTH] = "";
 	char faultLogPath[MAXPATHLENGTH] = "";
@@ -441,7 +445,7 @@ int resultSave(char postMapPath[], char logFolderPath[], int faultIter, float da
 
 	//Saving
 	printf("\n%i faults were recorded for %i samples", faultIter, dataSize);
-	printf("\n%f seconds past", execTimeDyD2);
+	printf("\n%f seconds past", execTime);
 	printf("\nSave in progress...\n");
 	
 	
@@ -461,109 +465,94 @@ int resultSave(char postMapPath[], char logFolderPath[], int faultIter, float da
 	}
 	fclose(faultLogFile);
 	
-	saveMap(outerMapDyD2, postOuterPath, outerMapDyD2.trainMinMax);
-	saveMap(innerMapDyD2, postInnerPath, innerMapDyD2.trainMinMax);
-	
+	//saveMap takes a non-const min/max array, so pass a copy
+	float outerMinMax[2] = { state->outerMap.trainMinMax[0], state->outerMap.trainMinMax[1] };
+	float innerMinMax[2] = { state->innerMap.trainMinMax[0], state->innerMap.trainMinMax[1] };
+	saveMap(state->outerMap, postOuterPath, outerMinMax);
+	saveMap(state->innerMap, postInnerPath, innerMinMax);
+
 	printf("Save complete!\n");
 	return 0;
 
 }
 
-//Here we always reset DyD2. This option is mostly used when no anomalies are present in the test set.
-bool resetDyD2Version0(bool* interrupt, int* codeOuter, int* codeInner, int codeOuterMemory[], int codeInnerMemory[])
+//Clears the detection memory of DyD2 and leaves standby. Shared by all reset policies.
+static void clearDetection(struct dyd2State* state)
 {
-	struct sample S;
-	bool isReset = false;
-	if (*interrupt)
+	state->interrupt = false;
+	state->codeOuter = 0;
+	state->codeInner = 0;
+	for (int i = 0; i < WINDOWSIZE; i++)
 	{
+		state->codeOuterMemory[i] = 0;
+		state->codeInnerMemory[i] = 0;
+	}
+}
 
+//Here we always reset DyD2. This option is mostly used when no anomalies are present in the test set.
+bool resetDyD2Version0(struct dyd2State* state)
+{
+	bool isReset = false;
+	if (state->interrupt)
+	{
 		isReset = true;
-		*interrupt = false;
-		*codeOuter = 0;
-		*codeInner = 0;
-		for (int i = 0; i < WINDOWSIZE; i++)
-		{
-			codeOuterMemory[i] = 0;
-			codeInnerMemory[i] = 0;
-		}
-		
+		clearDetection(state);
 	}
 	return isReset;
 }
 
 
 //Here we use DyD2 to determine when it has to reset. When the next sample is reachable by outerMap, DyD2 is reset.
-bool resetDyD2Version1(bool* interrupt, struct map outerMap, float lastPoint[], int* codeOuter, int* codeInner, int codeOuterMemory[], int codeInnerMemory[])
+bool resetDyD2Version1(struct dyd2State* state, float lastPoint[])
 {
 	struct sample S;
 	bool isReset = false;
-	if (*interrupt)
+	if (state->interrupt)
 	{
 		initSample(&S, OUTERFEATURENUMBER, 0, lastPoint);
-		if (isReachable(outerMap, S))
+		if (isReachable(state->outerMap, S))
 		{
 			isReset = true;
-			*interrupt = false;
-			*codeOuter = 0;
-			*codeInner = 0;
-			for (int i = 0; i < WINDOWSIZE; i++)
-			{
-				codeOuterMemory[i] = 0;
-				codeInnerMemory[i] = 0;
-			}
+			clearDetection(state);
 		}
 	}
 	return isReset;
 }
 
-//Combination of method 1 and 3
-bool resetDyD2Version2(bool* interrupt, float label, float faultValue, int* codeOuter, int* codeInner, int codeOuterMemory[], int codeInnerMemory[])
+//Here we use the set labels. While the fault is still active, we interrupt DyD2.
+bool resetDyD2Version2(struct dyd2State* state, float label, float faultValue)
 {
 	bool isReset = false;
-	if (*interrupt)
+	if (state->interrupt)
 	{
 		if (label != faultValue)
 		{
 			isReset = true;
-			*interrupt = false;
-			*codeOuter = 0;
-			*codeInner = 0;
-			for (int i = 0; i < WINDOWSIZE; i++)
-			{
-				codeOuterMemory[i] = 0;
-				codeInnerMemory[i] = 0;
-			}
+			clearDetection(state);
 		}
 	}
 	return isReset;
 }
 
-//Here we use the set labels. While the fault is still active, we interrupot DyD2.
-bool resetDyD2Version3(bool* interrupt, struct map outerMap, float lastPoint[], float label, float faultValue, int* codeOuter, int* codeInner, int codeOuterMemory[], int codeInnerMemory[])
+//Combination of method 1 and 2: the observation must be normal and reachable by outerMap.
+bool resetDyD2Version3(struct dyd2State* state, float lastPoint[], float label, float faultValue)
 {
 	struct sample S;
 	bool isReset = false;
-	if (*interrupt)
+	if (state->interrupt)
 	{
 		initSample(&S, OUTERFEATURENUMBER, 0, lastPoint);
-		if (label != faultValue && isReachable(outerMap, S))
+		if (label != faultValue && isReachable(state->outerMap, S))
 		{
 			isReset = true;
-			*interrupt = false;
-			*codeOuter = 0;
-			*codeInner = 0;
-			for (int i = 0; i < WINDOWSIZE; i++)
-			{
-				codeOuterMemory[i] = 0;
-				codeInnerMemory[i] = 0;
-			}
+			clearDetection(state);
 		}
 	}
 	return isReset;
 }
 
 //Data set must have time on first row !
-void offlinePhase(char trainingPath[], char mapSavePath[])
+void offlinePhase(char trainingPath[], char mapSavePath[], struct map* outerMap, struct map* innerMap)
 {
 	int trainingSize;
 
@@ -572,51 +561,239 @@ void offlinePhase(char trainingPath[], char mapSavePath[])
 	{
 		for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
 		{
-			dataSetFromFile[i][feat] = setFromFile[i][feat + FEATUREROW];
+			trainingData[i][feat] = setFromFile[i][feat + FEATUREROW];
 		}
 
 	}
-	training(dataSetFromFile, trainingSize, &outerMapDyD2, &innerMapDyD2);
+	training(trainingData, trainingSize, outerMap, innerMap);
 	//We set outer and inner maps dataNumber to the threhosl so they do not get erased when the online phase starts
-	for (int i = 0; i < outerMapDyD2.uClNumber; i++)
+	for (int i = 0; i < outerMap->uClNumber; i++)
 	{
-		if (outerMapDyD2.uCl[i].dataNumber < OUTERDENSITYTHRESHOLD)
+		if (outerMap->uCl[i].dataNumber < OUTERDENSITYTHRESHOLD)
 		{
-			outerMapDyD2.uCl[i].dataNumber = OUTERDENSITYTHRESHOLD;
+			outerMap->uCl[i].dataNumber = OUTERDENSITYTHRESHOLD;
 		}
 	}
-	for (int i = 0; i < innerMapDyD2.uClNumber; i++)
+	for (int i = 0; i < innerMap->uClNumber; i++)
 	{
-		if (innerMapDyD2.uCl[i].dataNumber < INNERDENSITYTHRESHOLD)
+		if (innerMap->uCl[i].dataNumber < INNERDENSITYTHRESHOLD)
 		{
-			innerMapDyD2.uCl[i].dataNumber = INNERDENSITYTHRESHOLD;
+			innerMap->uCl[i].dataNumber = INNERDENSITYTHRESHOLD;
 		}
 	}
-	
-	//Christoffel part
-	//fitChristoffel(&outerMapDyD2, BATPATH, CHRISTOFFELMAPPATH, "fit", OUTERCHRISTOFFELPATH);
-	//fitChristoffel(&innerMapDyD2, BATPATH, CHRISTOFFELMAPPATH, "fit", INNERCHRISTOFFELPATH);
 
-	saveMaps(outerMapDyD2, innerMapDyD2, mapSavePath);
+	//Christoffel part
+	//fitChristoffel(outerMap, BATPATH, CHRISTOFFELMAPPATH, "fit", OUTERCHRISTOFFELPATH);
+	//fitChristoffel(innerMap, BATPATH, CHRISTOFFELMAPPATH, "fit", INNERCHRISTOFFELPATH);
+
+	saveMaps(*outerMap, *innerMap, mapSavePath);
 
 
 }
 
-//We use innerMap and outerMap from parameters.h
-int onlinePhase(char testPath[], char postMapSavePath[], char logPath[])
+
+void dyd2Init(struct dyd2State* state, const struct map* outerMap, const struct map* innerMap)
+{
+	memset(state, 0, sizeof(*state));
+	state->outerMap = *outerMap;
+	state->innerMap = *innerMap;
+}
+
+
+//Copies the time window into a 1D array for feature extraction.
+//For now, the feature extraction is only done for one outer features
+static void windowToArray(const struct dyd2State* state, float result[WINDOWSIZE])
+{
+	for (int p = 0; p < WINDOWSIZE; p++)
+	{
+		result[p] = state->window[p][0];
+	}
+}
+
+
+struct dyd2Result dyd2Step(struct dyd2State* state, float date, float observation[], float label)
+{
+	struct dyd2Result result = { 0, 0, false, 0 };
+	struct sample Sp, Sw;
+	float lastPoint[OUTERFEATURENUMBER];
+	float lastPointScaled[OUTERFEATURENUMBER];
+	float ruptSize[OUTERFEATURENUMBER];
+	float tempWindow[WINDOWSIZE];
+	float delayedDate; //Date of the observation WINDOWSIZE steps ago, which is the first observation of the time window
+	bool codeRupt = false;
+
+	//Scaling of current observation
+	for (int i = 0; i < OUTERFEATURENUMBER; i++)
+	{
+		lastPoint[i] = observation[i];
+		lastPointScaled[i] = observation[i];
+	}
+	scale(lastPointScaled, state->outerMap.trainMinMax[0], state->outerMap.trainMinMax[1], OUTERFEATURENUMBER);
+
+	shiftArray(state->dates, WINDOWSIZE + 1, date);
+	delayedDate = state->dates[0];
+
+
+	//Initialisation of window: the first WINDOWSIZE observations only fill the time window
+	if (state->warmUpCount < WINDOWSIZE)
+	{
+		for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
+		{
+			state->window[state->warmUpCount][feat] = lastPoint[feat];
+		}
+		state->warmUpCount++;
+
+		if (state->warmUpCount == WINDOWSIZE)
+		{
+			//Rupture map init with the last observation of the window
+			for (int i = 0; i < OUTERFEATURENUMBER; i++)
+			{
+				ruptSize[i] = UCLSIZERUPT;
+			}
+			initSample(&Sp, OUTERFEATURENUMBER, date, lastPointScaled);
+			initUCluster(&state->ruptCluster, Sp, ruptSize);
+
+			//Init maps parameter lastUpdate: current date for the outer map, date of the first observation of the window for the inner map
+			setLastUpdate(&state->outerMap, date);
+			setLastUpdate(&state->innerMap, state->dates[1]);
+		}
+		return result;
+	}
+
+
+	//Stop DYD2 in case of anomaly
+	if (state->codeOuter == -1 || state->codeInner == -2)
+	{
+		state->interrupt = true;
+	}
+
+	if (!state->interrupt)
+	{
+
+		//Change point detection
+		initSample(&Sp, OUTERFEATURENUMBER, date, lastPointScaled);
+		state->codeOuter = 0;
+		state->codeInner = 0;
+
+		//Change point detection
+		codeRupt = changePointDetection(Sp, &state->ruptCluster);
+		if (codeRupt) //Rupture is detected
+		{
+			//Outer anomaly detection
+			if (anomalyDetection(Sp, state->outerMap))
+			{
+				//Outer anomaly detected
+				state->codeOuter = -1;
+				result.newAnomaly = -1;
+			}
+			else
+			{
+				//No outer anomaly detected
+				state->codeOuter = 1;
+			}
+		}
+		shiftIntArray(state->codeOuterMemory, WINDOWSIZE, state->codeOuter);
+
+
+		//Inner anomaly detection
+		if (state->codeOuter != -1)
+		{
+			shift2DOuter(state->window, WINDOWSIZE, lastPoint);
+			if (state->codeOuterMemory[0] == 1)
+			{
+				//Rupture without outer anomaly detected previously
+
+				//Feature extraction phase
+				windowToArray(state, tempWindow);
+				featureExtractionScaled(tempWindow, &Sw, delayedDate, state->innerMap.trainMinMax);
+
+				//Inner anomaly detection phase
+				if (anomalyDetection(Sw, state->innerMap))
+				{
+					//Inner anomaly detected
+					state->codeInner = -2;
+					result.newAnomaly = -2;
+				}
+				else
+				{
+					//No inner anomaly detected
+					state->codeInner = 2;
+				}
+			}
+			//End of detection
+		}
+		shiftIntArray(state->codeInnerMemory, WINDOWSIZE, state->codeInner);
+
+
+
+		//Maps update
+
+		//Outer map update with current data point and inner map with first point of window
+		if (state->codeOuter == 0 && state->codeInner == 0)
+		{
+			mapUpdate(Sp, &state->outerMap, date, AGELIMIT, AGEPENALTY, OUTERDENSITYTHRESHOLD, SCORETHRESHOLD, OUTERCHRISTOFFELPATH);
+		}
+
+
+		//Update of inner map at each non fault (ALWAYS UPDATE MODE)
+		//!!! Have to add the case when a fault occured during the time window !!!
+		if (state->codeInner == 0)
+		{
+			for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
+			{
+				lastPoint[feat] = state->window[0][feat];
+			}
+			windowToArray(state, tempWindow);
+			featureExtractionScaled(tempWindow, &Sw, delayedDate, state->innerMap.trainMinMax);
+			mapUpdate(Sw, &state->innerMap, delayedDate, AGELIMIT, AGEPENALTY, INNERDENSITYTHRESHOLD, SCORETHRESHOLD, INNERCHRISTOFFELPATH);
+
+		}
+
+
+		//Update of both maps from earlier normal data point
+		if (state->codeInner == 2) //We update both map, as it means that codeOuter == 1 when the point arrived at the current iteration and raw map wasn't updated
+		{
+			for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
+			{
+				lastPoint[feat] = state->window[0][feat];
+				lastPointScaled[feat] = lastPoint[feat];
+			}
+			scale(lastPointScaled, state->outerMap.trainMinMax[0], state->outerMap.trainMinMax[1], OUTERFEATURENUMBER);
+			initSample(&Sp, OUTERFEATURENUMBER, delayedDate, lastPointScaled);
+			mapUpdate(Sp, &state->outerMap, delayedDate, AGELIMIT, AGEPENALTY, OUTERDENSITYTHRESHOLD, SCORETHRESHOLD, OUTERCHRISTOFFELPATH);
+			windowToArray(state, tempWindow);
+			featureExtractionScaled(tempWindow, &Sw, delayedDate, state->innerMap.trainMinMax);
+			mapUpdate(Sw, &state->innerMap, delayedDate, AGELIMIT, AGEPENALTY, INNERDENSITYTHRESHOLD, SCORETHRESHOLD, INNERCHRISTOFFELPATH);
+		}
+	}
+
+
+
+	//Reset the aglorithm in case of anomaly (keep one policy active)
+	//result.reset = resetDyD2Version0(state); //Always reset
+	result.reset = resetDyD2Version1(state, lastPointScaled); //Reset with outermap
+	//result.reset = resetDyD2Version2(state, label, FAULTVALUE); //Reset with labels
+	//result.reset = resetDyD2Version3(state, lastPoint, label, FAULTVALUE); //Reset with labels and outer map
+	(void)label; //Only used by the label-based reset policies
+
+	result.codeOuter = state->codeOuter;
+	result.codeInner = state->codeInner;
+	return result;
+}
+
+
+int onlinePhase(struct dyd2State* state, char testPath[], float labels[][LABELNUMBERDYD2], char postMapSavePath[], char logPath[], float* execTime)
 {
 	int testSize = 0;
-	float ruptSize[OUTERFEATURENUMBER] = { 0 };
+	int faultIter = 0;
+	float date = 0;
+	float label = 0;
 	float lastPoint[OUTERFEATURENUMBER] = { 0 };
 	float lastPointScaled[OUTERFEATURENUMBER] = { 0 };
-	int codeOuter = 0, codeInner = 0;
-	bool codeRupt = false;
-	bool interrupt = false;
-	int faultIter = 0;
-	int codeOuterMemory[WINDOWSIZE] = { 0 }, codeInnerMemory[WINDOWSIZE] = { 0 };
-	float tempWindow[WINDOWSIZE] = { 0 };
+	struct dyd2Result result;
+	clock_t startTime, endTime;
 
-	t1DyD2 = clock();
+	startTime = clock();
 
 	//Clear the logs of any previous run (cross-validation calls onlinePhase several times)
 	memset(logSave, 0, sizeof(logSave));
@@ -624,238 +801,52 @@ int onlinePhase(char testPath[], char postMapSavePath[], char logPath[])
 
 	//OPTION1: Test data pre-recorded in a file
 	testSize = readData(setFromFile, testPath, ROWNUMBER, SKIPPINGLINE);
-	for (int i = 0; i < testSize; i++)
-	{
-		testDate[i] = setFromFile[i][INDEX];
-		for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
-		{
-			outerSetDyD2[i][feat] = setFromFile[i][feat + FEATUREROW];
-		}
-	}
-	
 
-	//Initialisation of window
-	for (int iteration = 0; iteration < WINDOWSIZE; iteration++)
+	for (int iteration = 0; iteration < testSize; iteration++)
 	{
+		date = setFromFile[iteration][INDEX];
+
 		//Getting new data point
 		dataAcquisition(iteration, setFromFile, dataSave, lastPoint);
 
-		
+		//Scaled value, for the log file
 		for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
 		{
-			windowSetDyD2[iteration][feat] = lastPoint[feat];
 			lastPointScaled[feat] = lastPoint[feat];
-			scale(lastPointScaled, outerMapDyD2.trainMinMax[0], outerMapDyD2.trainMinMax[1], OUTERFEATURENUMBER);
-			dataSave[iteration][feat + OUTERFEATURENUMBER] = lastPointScaled[feat];
 		}
-		logSave[iteration][0] = iteration;
-		logSave[iteration][1] = testDate[iteration];
-		
-	}
-	
-	//Rupture map init
-	for (int i = 0; i < OUTERFEATURENUMBER; i++)
-	{
-		ruptSize[i] = UCLSIZERUPT;
-		lastPointScaled[i] = lastPoint[i];
-	}
-	scale(lastPointScaled, outerMapDyD2.trainMinMax[0], outerMapDyD2.trainMinMax[1], OUTERFEATURENUMBER);
-	initSample(&Sp, OUTERFEATURENUMBER, testDate[WINDOWSIZE-1], lastPointScaled);
-	initUCluster(&ruptMapDyD2, Sp, ruptSize);
-
-	//Init maps parameter lastUpdate to current date
-	setLastUpdate(&outerMapDyD2, testDate[WINDOWSIZE-1]);
-	setLastUpdate(&innerMapDyD2, testDate[0]);
-
-
-
-
-	//Beginning loop
-	for (int iteration = WINDOWSIZE; iteration < testSize; iteration++)
-	{
-		//Getting new data point
-		dataAcquisition(iteration, setFromFile, dataSave, lastPoint);
-
-		//Scaling of current iteration
-		for (int i = 0; i < OUTERFEATURENUMBER; i++)
-		{
-			lastPointScaled[i] = lastPoint[i];
-		}
-
-		scale(lastPointScaled, outerMapDyD2.trainMinMax[0], outerMapDyD2.trainMinMax[1], OUTERFEATURENUMBER);
+		scale(lastPointScaled, state->outerMap.trainMinMax[0], state->outerMap.trainMinMax[1], OUTERFEATURENUMBER);
 		for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
 		{
 			dataSave[iteration][feat + OUTERFEATURENUMBER] = lastPointScaled[feat];
 		}
 
-		//Stop DYD2 in case of anomaly
-		if (codeOuter == -1 || codeInner == -2)
+		//Detection
+		if (labels != NULL)
 		{
-			interrupt = true;
+			label = labels[iteration][LABELROW];
 		}
+		result = dyd2Step(state, date, lastPoint, label);
 
-		if (!interrupt)
+		if (result.newAnomaly != 0)
 		{
-
-			//Change point detection
-			initSample(&Sp, OUTERFEATURENUMBER, testDate[iteration], lastPointScaled);
-			codeOuter = 0;
-			codeInner = 0;
-
-			//Change point detection
-			codeRupt = changePointDetection(Sp, &ruptMapDyD2);
-			if (codeRupt) //Rupture is detected
-			{
-				//Outer anomaly detection
-				if (anomalyDetection(Sp, outerMapDyD2))
-				{
-					//Outer anomaly detected
-					codeOuter = -1;
-					faultLogSave[faultIter][0] = iteration;
-					faultLogSave[faultIter][1] = testDate[iteration];
-					faultLogSave[faultIter][2] = -1;
-					faultIter++;
-				}
-				else
-				{
-					//No outer anomaly detected
-					codeOuter = 1;
-				}
-			}
-			shiftIntArray(codeOuterMemory, WINDOWSIZE, codeOuter);
-
-
-			//Inner anomaly detection
-			if (codeOuter != -1)
-			{
-				shift2DOuter(windowSetDyD2, WINDOWSIZE, lastPoint);
-				if (codeOuterMemory[0] == 1)
-				{
-					//Rupture without outer anomaly detected previously
-
-					//Feature extraction phase
-					//For now, the feature extraction is only done for one outer features
-					for (int p = 0; p < WINDOWSIZE; p++)
-					{
-						tempWindow[p] = windowSetDyD2[p][0];
-					}
-					featureExtractionScaled(tempWindow, &Sw, testDate[iteration - WINDOWSIZE], innerMapDyD2.trainMinMax);
-
-					//Inner anomaly detection phase
-					if (anomalyDetection(Sw, innerMapDyD2))
-					{
-						//Inner anomaly detected
-						codeInner = -2;
-						faultLogSave[faultIter][0] = iteration;
-						faultLogSave[faultIter][1] = testDate[iteration];
-						faultLogSave[faultIter][2] = -2;
-						faultIter++;
-					}
-					else
-					{
-						//No inner anomaly detected
-						codeInner = 2;
-					}
-				}
-				//End of detection
-			}
-			shiftIntArray(codeInnerMemory, WINDOWSIZE, codeInner);
-
-
-
-			//Maps update
-
-			//Outer map update with current data point and inner map with first point of window
-			if (codeOuter == 0 && codeInner == 0)
-			{
-				mapUpdate(Sp, &outerMapDyD2, testDate[iteration], AGELIMIT, AGEPENALTY, OUTERDENSITYTHRESHOLD, SCORETHRESHOLD, OUTERCHRISTOFFELPATH);
-				//featureExtraction(windowSetDyD2, &Sw, testDate[iteration - WINDOWSIZE]);
-				//mapUpdate(Sw, &innerMapDyD2, testDate[iteration - WINDOWSIZE], INNERDENSITYTHRESHOLD, AGEPENALTY, AGELIMIT, SCORETHRESHOLD, SCORETHRESHOLD);
-			}
-
-
-			//Update of inner map at each non fault (ALWAYS UPDATE MODE)
-			//!!! Have to add the case when a fault occured during the time window !!!
-			//Note: this used to test logSave[iteration][2] == 0, which is read before this iteration writes it and was therefore always 0 on a fresh run.
-			if (codeInner == 0)
-			{
-				for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
-				{
-					lastPoint[feat] = windowSetDyD2[0][feat];
-				}
-				//For now, the feature extraction is only done for one outer features
-				for (int p = 0; p < WINDOWSIZE; p++)
-				{
-					tempWindow[p] = windowSetDyD2[p][0];
-				}
-				featureExtractionScaled(tempWindow, &Sw, testDate[iteration - WINDOWSIZE], innerMapDyD2.trainMinMax);
-				mapUpdate(Sw, &innerMapDyD2, testDate[iteration - WINDOWSIZE], AGELIMIT, AGEPENALTY, INNERDENSITYTHRESHOLD, SCORETHRESHOLD, INNERCHRISTOFFELPATH);
-
-			}
-
-
-			//Update of both maps from earlier normal data point
-			if (codeInner == 2) //We update both map, as it means that codeOuter == 1 when the point arrived at the current iteration and raw map wasn't updated
-			{
-				//printMap(outerMap);
-				//printMap(innerMap);
-				for (int feat = 0; feat < OUTERFEATURENUMBER; feat++)
-				{
-					lastPoint[feat] = windowSetDyD2[0][feat];
-					lastPointScaled[feat] = lastPoint[feat];
-				}
-				scale(lastPointScaled, outerMapDyD2.trainMinMax[0], outerMapDyD2.trainMinMax[1], OUTERFEATURENUMBER);
-				initSample(&Sp, OUTERFEATURENUMBER, testDate[iteration - WINDOWSIZE], lastPointScaled);
-				mapUpdate(Sp, &outerMapDyD2, testDate[iteration - WINDOWSIZE], AGELIMIT, AGEPENALTY, OUTERDENSITYTHRESHOLD, SCORETHRESHOLD, OUTERCHRISTOFFELPATH);
-				for (int p = 0; p < WINDOWSIZE; p++)
-				{
-					tempWindow[p] = windowSetDyD2[p][0];
-				}
-				featureExtractionScaled(tempWindow, &Sw, testDate[iteration - WINDOWSIZE], innerMapDyD2.trainMinMax);
-				mapUpdate(Sw, &innerMapDyD2, testDate[iteration - WINDOWSIZE], AGELIMIT, AGEPENALTY, INNERDENSITYTHRESHOLD, SCORETHRESHOLD, INNERCHRISTOFFELPATH);
-			}
+			faultLogSave[faultIter][0] = iteration;
+			faultLogSave[faultIter][1] = date;
+			faultLogSave[faultIter][2] = result.newAnomaly;
+			faultIter++;
 		}
-		
-
-
-		//Reset the aglorithm in case of anomaly
-		//if (resetDyD2Version0(&interrupt, &codeOuter, &codeInner, codeOuterMemory, codeInnerMemory)) //Always reset
-		if (resetDyD2Version1(&interrupt, outerMapDyD2, lastPointScaled, &codeOuter, &codeInner, codeOuterMemory, codeInnerMemory)) //Reset with outermap
-		//if (resetDyD2Version2(&interrupt, testLabelsDyD2[iteration][LABELROW], FAULTVALUE, &codeOuter, &codeInner, codeOuterMemory, codeInnerMemory)) //Reset1 + Reset2
-		//if (resetDyD2Version3(&interrupt, outerMapDyD2, lastPoint, testLabelsDyD2[iteration][LABELROW], FAULTVALUE, &codeOuter, &codeInner, codeOuterMemory, codeInnerMemory)) //Reset with labels
-		{
-			logSave[iteration][4] = 1;
-		}
-
 
 		//Log file update
 		logSave[iteration][0] = iteration;
-		logSave[iteration][1] = testDate[iteration];
-		logSave[iteration][2] = codeOuter;
-		logSave[iteration][3] = codeInner;
-
-		/*
-		//Save map mid testing
-		if (iteration == testSize / 2)
-		{
-			char outerPathMid[MAXPATHLENGTH] = "";
-			char innerPathMid[MAXPATHLENGTH] = "";
-			strcat(outerPathMid, "H:\\DIAG_RAD\\Results\\DyD2\\dummy\\");
-			strcat(outerPathMid, "outerMapMid.txt");
-
-			strcat(innerPathMid, "H:\\DIAG_RAD\\Results\\DyD2\\dummy\\");
-			strcat(innerPathMid, "innerMapMid.txt");
-
-			saveMap(outerMapDyD2, outerPathMid, outerMapDyD2.trainMinMax);
-			saveMap(innerMapDyD2, innerPathMid, innerMapDyD2.trainMinMax);
-		}
-		*/
+		logSave[iteration][1] = date;
+		logSave[iteration][2] = result.codeOuter;
+		logSave[iteration][3] = result.codeInner;
+		logSave[iteration][4] = result.reset ? 1 : 0;
 	}
 
 	//Result save
-	t2DyD2 = clock();
-	execTimeDyD2 = (float)(t2DyD2 - t1DyD2) / CLOCKS_PER_SEC;
-	resultSave(postMapSavePath, logPath, faultIter, dataSave, testSize, logSave, faultLogSave);
+	endTime = clock();
+	*execTime = (float)(endTime - startTime) / CLOCKS_PER_SEC;
+	resultSave(postMapSavePath, logPath, faultIter, dataSave, testSize, logSave, faultLogSave, state, *execTime);
 
 	return testSize;
 
@@ -994,6 +985,10 @@ void validation(char trainFolder[], int trainIteration, char testFolder[], int t
 	char outerPath[500] = "";
 	char innerPath[500] = "";
 
+	//Trained maps and detector. Static because they are too large for the stack (about 110 KB per map)
+	static struct map outerMap, innerMap;
+	static struct dyd2State detector;
+
 	//Results parameters
 	int confMatrix[4] = { 0,0,0,0 };
 	int testSize = 0;
@@ -1017,13 +1012,13 @@ void validation(char trainFolder[], int trainIteration, char testFolder[], int t
 		printf("\nTraining %i/%i on file %s\n", trainingIt, trainIteration, trainFile);
 
 		//Training
-		offlinePhase(trainFile, MAPPATH);
-		
+		offlinePhase(trainFile, MAPPATH, &outerMap, &innerMap);
+
 		for (int testIt = 1; testIt <= testIteration; testIt++)
 		{
 			//Loading trained map
-			loadMap(&outerMapDyD2, outerPath, outerMapDyD2.trainMinMax);
-			loadMap(&innerMapDyD2, innerPath, innerMapDyD2.trainMinMax);
+			loadMap(&outerMap, outerPath, outerMap.trainMinMax);
+			loadMap(&innerMap, innerPath, innerMap.trainMinMax);
 
 			//Testing folder name initialisation
 			strcpy(testFile, testFolder); //C:test/datas
@@ -1039,13 +1034,44 @@ void validation(char trainFolder[], int trainIteration, char testFolder[], int t
 
 
 			//Testing
-			getLabels(labelFile, testLabelsDyD2, LABELNUMBERDYD2, LABELSKIPPINGLINE);
-			testSize = onlinePhase(testFile, POSTMAPPATH, LOGPATH);
-			confusionMatrix(confMatrix, logSave, testLabelsDyD2, LABELROW, FAULTVALUE, testSize, doAnomalyRemoval);
-			execTime[testIt-1] = execTimeDyD2;
+			getLabels(labelFile, testLabels, LABELNUMBERDYD2, LABELSKIPPINGLINE);
+			dyd2Init(&detector, &outerMap, &innerMap);
+			testSize = onlinePhase(&detector, testFile, testLabels, POSTMAPPATH, LOGPATH, &execTime[testIt-1]);
+			confusionMatrix(confMatrix, logSave, testLabels, LABELROW, FAULTVALUE, testSize, doAnomalyRemoval);
 		}
 
 
 	}
 	printResults(confMatrix, execTime, trainFolder, testFolder, labelFileName, testIteration);
+}
+
+
+void singleRun(char trainFile[], char testFile[], char labelFile[])
+{
+	//Trained maps and detector. Static because they are too large for the stack (about 110 KB per map)
+	static struct map outerMap, innerMap;
+	static struct dyd2State detector;
+	int confMatrix[4] = { 0,0,0,0 };
+	int testSize = 0;
+	float execTime[1] = { 0 };
+	bool hasLabels = strcmp(labelFile, "NONE") != 0;
+
+	printf("\nDyD2 Start training on file: %s", trainFile);
+	offlinePhase(trainFile, MAPPATH, &outerMap, &innerMap);
+
+	//Labels are loaded before testing so that the label-based reset policies can use them
+	if (hasLabels)
+	{
+		getLabels(labelFile, testLabels, LABELNUMBERDYD2, LABELSKIPPINGLINE);
+	}
+
+	printf("\nDyD2 Start testing on file: %s", testFile);
+	dyd2Init(&detector, &outerMap, &innerMap);
+	testSize = onlinePhase(&detector, testFile, hasLabels ? testLabels : NULL, POSTMAPPATH, LOGPATH, &execTime[0]);
+
+	if (hasLabels)
+	{
+		confusionMatrix(confMatrix, logSave, testLabels, LABELROW, FAULTVALUE, testSize, false);
+		printResults(confMatrix, execTime, trainFile, testFile, labelFile, 1);
+	}
 }

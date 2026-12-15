@@ -19,27 +19,7 @@ void validationMain()
 
 void runDyD2()
 {
-	int confMatrix[4] = { 0,0,0,0 };
-	int testSize = 0;
-	float execTime[1] = { 0 };
-
-	printf("\nDyD2 Start training on file: %s", TRAINFILE);
-	offlinePhase(TRAINFILE, MAPPATH);
-
-	printf("\nDyD2 Start testing on file: %s", TESTFILE);
-	testSize = onlinePhase(TESTFILE, POSTMAPPATH, LOGPATH);
-
-	if (strcmp(LABELTESTFILE, "NONE") != 0)
-	{
-		
-		getLabels(LABELTESTFILE, testLabelsDyD2, LABELNUMBERDYD2, LABELSKIPPINGLINE);
-		confusionMatrix(confMatrix, logSave, testLabelsDyD2, LABELROW, FAULTVALUE, testSize, false);
-		execTime[0] = execTimeDyD2;
-		printResults(confMatrix, execTime, TRAINFILE, TESTFILE, LABELTESTFILE, 1);
-	}
-	
-
-
+	singleRun(TRAINFILE, TESTFILE, LABELTESTFILE);
 }
 
 
